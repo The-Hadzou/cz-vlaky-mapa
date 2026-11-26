@@ -6,7 +6,6 @@
 <title>Železniční mapa ČR</title>
 <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
-<script src="data/static.js"></script>
 <script src="data/tiles.js"></script>
 <style>
 :root{
@@ -165,8 +164,18 @@ function loadTile(name){
   const s=document.createElement("script");s.src=`data/tiles/${name}.js`;s.onerror=()=>resolve([]);document.head.appendChild(s);
   return p;
 }
+/* compact data: flat integer arrays [x0,y0,dx1,dy1,…] in 1/q degrees */
+function decLL(a,q){const out=new Array(a.length>>1);let x=0,y=0;
+  for(let i=0,j=0;i<a.length;i+=2,j++){x+=a[i];y+=a[i+1];out[j]=L.latLng(y/q,x/q)}return out}
+function decPts(a,q){const out=new Array(a.length>>1);let x=0,y=0;
+  for(let i=0,j=0;i<a.length;i+=2,j++){x+=a[i];y+=a[i+1];out[j]={lat:y/q,lon:x/q}}return out}
 function tileToEl(f){
-  const type={n:"node",w:"way",r:"relation"}[f.o];
+  const type={n:"node",w:"way",r:"relation"}[f.o],T=window.TILE_INDEX;
+  if(T.v===2){const q=T.q;
+    if(f.k==="n") return {type:"node",id:f.i,tags:f.t,lat:f.g[1]/q,lon:f.g[0]/q};
+    if(f.k==="pa") return {type,id:f.i,tags:f.t,members:f.g.map(r=>({geometry:decPts(r,q)}))};
+    if(f.k==="t") return {type,id:f.i,tags:f.t,ll:decLL(f.g,q)};
+    return {type,id:f.i,tags:f.t,geometry:decPts(f.g,q)};}
   if(f.k==="n") return {type:"node",id:f.i,tags:f.t,lat:f.g[1],lon:f.g[0]};
   if(f.k==="pa") return {type,id:f.i,tags:f.t,members:f.g.map(r=>({geometry:r.map(q=>({lat:q[1],lon:q[0]}))}))};
   return {type,id:f.i,tags:f.t,geometry:f.g.map(q=>({lat:q[1],lon:q[0]}))};
@@ -276,7 +285,7 @@ const rows=obj=>"<table>"+Object.entries(obj).filter(([,v])=>v!==undefined&&v!==
 function osmLink(type,id){return `<a href="https://www.openstreetmap.org/${type}/${id}" target="_blank" rel="noopener">OSM ${type} ${id}</a>`}
 
 /* ---------- ROUTES (static OSM) – shared segments drawn once, merged by colour ---------- */
-const SD=window.STATIC_DATA;
+let SD=null;   // lines + stations, loaded asynchronously after the map is up
 const routeLayer=L.layerGroup().addTo(map);
 const ROUTE_GROUPS=[
   ["S","S – příměstské","#0a7ec2"],["R","R – rychlíkové / regionální","#c62828"],["Os","Os / U / T / L / V – regionální","#2e7d32"],
@@ -320,10 +329,11 @@ function segmentDetail(rs,wi){
     rs.map((r,i)=>`<div data-i="${i}"><span class="badge" style="background:${routeColor(r)}">${esc(routeLabel(r).slice(0,8))}</span><span>${esc(r.name||"")}</span></div>`).join("")+"</div>");
   document.querySelectorAll("#detail .list div[data-i]").forEach(el=>el.onclick=()=>openRoute(rs[+el.dataset.i]));
 }
-if(SD){
-  SD.ways.forEach(w=>{const ll=w.map(p=>L.latLng(p[1],p[0]));wayLL.push(ll);wayBB.push(bboxOf(ll));wayRoutes.push([])});
-  for(const r of SD.routes){r.g=routeGroup(r);for(const i of r.w) wayRoutes[i].push(r);routeObjs.push(r)}
-  for(const a of SD.aerial){const ll=a.g.map(p=>L.latLng(p[1],p[0])),i=wayLL.length;wayLL.push(ll);wayBB.push(bboxOf(ll));
+function initRoutes(){
+  const v2=SD.v===2,q=SD.q,dec=a=>v2?decLL(a,q):a.map(p=>L.latLng(p[1],p[0]));
+  SD.ways.forEach(w=>{const ll=dec(w);wayLL.push(ll);wayBB.push(bboxOf(ll));wayRoutes.push([])});
+  for(const r of SD.routes){if(v2){let acc=0;r.w=r.w.map(d=>acc+=d)}r.g=routeGroup(r);for(const i of r.w) wayRoutes[i].push(r);routeObjs.push(r)}
+  for(const a of SD.aerial){const ll=dec(a.g),i=wayLL.length;wayLL.push(ll);wayBB.push(bboxOf(ll));
     const r={...a,route:"aerialway",g:"aerial",ref:a.name||a.aerialway,w:[i],aerial:true};wayRoutes.push([r]);routeObjs.push(r)}
   wayLL.forEach((ll,i)=>gridAdd(routeGrid,wayBB[i],i));
 }
@@ -358,8 +368,7 @@ function renderRoutes(){
     d.onclick=()=>{map.fitBounds(routeBounds(r),{padding:[40,40]});openRoute(r)};
     list.appendChild(d);
   }
-  $("#routeStatus").textContent=SD?`${items.length} linek zobrazeno`+(items.length>400?" (seznam zkrácen na 400)":""):
-    "Data linek chybí – spusťte python3 build_from_pbf.py";
+  $("#routeStatus").textContent=SD?`${items.length} linek zobrazeno`+(items.length>400?" (seznam zkrácen na 400)":""):"načítám linky…";
 }
 $("#routeFilter").oninput=debounce(renderRoutes,250);
 let lastZ10=map.getZoom()>=10; map.on("zoomend",()=>{const z=map.getZoom()>=10; if(z!==lastZ10){lastZ10=z;renderRoutes()}});
@@ -380,9 +389,10 @@ pickers.push((cp,ll)=>{
 const stLayer=L.layerGroup();const stations=[];
 const ST_KIND={station:["Železniční stanice","#0b3d91",5],halt:["Železniční zastávka","#1976d2",3.5],metro:["Stanice metra","#ff6f00",5],
   funicular:["Stanice lanové dráhy","#5d4037",4],aerial:["Stanice lanovky","#37474f",4]};
-if(SD){
-  for(const [lon,lat,name,kind,ref,id] of SD.stations){
-    const k=ST_KIND[kind]||ST_KIND.halt;
+function initStations(){
+  const q=SD.v===2?SD.q:1;
+  for(let [lon,lat,name,kind,ref,id] of SD.stations){
+    lon/=q;lat/=q;const k=ST_KIND[kind]||ST_KIND.halt;
     stLayer.addLayer(L.circleMarker([lat,lon],{renderer:R.stops,radius:k[2],color:"#fff",weight:1.5,fillColor:k[1],fillOpacity:1,interactive:false}));
     stations.push({name,kind,ref,id,lat,lon});
   }
@@ -394,7 +404,15 @@ function stationDetail(s){
 }
 function updateStations(){const show=$("#stChk").checked&&map.getZoom()>=9;
   if(show&&!map.hasLayer(stLayer)) stLayer.addTo(map); if(!show&&map.hasLayer(stLayer)) map.removeLayer(stLayer);}
-$("#stChk").onchange=updateStations; map.on("zoomend",updateStations); updateStations();
+$("#stChk").onchange=updateStations; map.on("zoomend",updateStations);
+(function loadStatic(){   // non-blocking: map + tracks show first, lines and stations follow
+  const s=document.createElement("script");s.src="data/static.js";s.async=true;
+  s.onload=()=>{SD=window.STATIC_DATA;window.STATIC_DATA=null;if(!SD) return;
+    initRoutes();buildRouteChips();renderRoutes();initStations();updateStations();
+    SD={v:SD.v,loaded:true};};   // free the raw arrays
+  s.onerror=()=>{$("#routeStatus").textContent="Data linek se nepodařilo načíst."};
+  document.head.appendChild(s);
+})();
 pickers.unshift((cp,ll)=>{   // stations take priority over lines and tracks
   if(!map.hasLayer(stLayer)) return null;
   const r=degTol(8);let best=null,bd=8.01;
@@ -558,9 +576,9 @@ const loadTracks=debounce(async()=>{
   try{
     const el=window.TILE_INDEX?await localElements(pb,["t"]):
       await overpass(`[out:json][timeout:60];(way[railway~"^(rail|light_rail|subway|tram|narrow_gauge|funicular|monorail|miniature|preserved|disused|abandoned|razed|dismantled|construction|proposed)$"](${bb}););out geom tags;`);
-    for(const e of el){ if(trackWays.has(e.id)||!e.geometry) continue;
+    for(const e of el){ if(trackWays.has(e.id)||!(e.ll||e.geometry)) continue;
       const w={id:e.id,tags:e.tags||{}}; w.cls=trackClass(w.tags); w.lvl=trackLevel(w.tags); w.ec=elecClass(w.tags); w.sc=speedClass(w.tags);
-      w.ll=e.geometry.map(g=>L.latLng(g.lat,g.lon)); w.bb=bboxOf(w.ll); w.len=0; for(let i=1;i<w.ll.length;i++) w.len+=w.ll[i-1].distanceTo(w.ll[i]);
+      w.ll=e.ll||e.geometry.map(g=>L.latLng(g.lat,g.lon)); w.bb=bboxOf(w.ll); w.len=0; for(let i=1;i<w.ll.length;i++) w.len+=w.ll[i-1].distanceTo(w.ll[i]);
       trackWays.set(e.id,w); gridAdd(trackGrid,w.bb,w);}
     loadedBoxes.push(pb); pruneTracks(); renderTracks(); $("#trackStatus").textContent=`${trackWays.size} úseků načteno (${SRC_LABEL})`;
   }catch(e){$("#trackStatus").textContent="Chyba Overpass ("+e.message+"), zkuste posunout mapu."}

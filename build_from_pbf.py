@@ -8,6 +8,28 @@ import json, os, re, subprocess, sys
 from build_data import enc, dp, ROUTE_TAGS   # stejné zjednodušení i formát jako build_data.py
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+Q = 100000   # souřadnice jako celá čísla s přesností 1e-5° (~1 m)
+
+
+def delta(coords):
+    """[[lon, lat], ...] → plochý seznam celých čísel: první bod, pak jen rozdíly (lépe se komprimuje)."""
+    out, px, py = [], 0, 0
+    for x, y in coords:
+        ix, iy = round(x * Q), round(y * Q)
+        if out and ix == px and iy == py:
+            continue
+        out += [ix - px, iy - py]
+        px, py = ix, iy
+    return out
+
+
+def delta_idx(idx):
+    """seřazené indexy → rozdíly mezi sousedy"""
+    out, prev = [], 0
+    for i in idx:
+        out.append(i - prev)
+        prev = i
+    return out
 SRC = next((a for a in sys.argv[1:] if not a.startswith("--")), None) or os.path.join(HERE, "osm", "czech-republic-latest.osm.pbf")
 TMP = os.path.join(HERE, "osm")
 RAIL = os.path.join(TMP, "rail.osm.pbf")
@@ -74,7 +96,7 @@ def main():
             if typ == "way" and g["type"] == "LineString":
                 geom = [{"lon": x, "lat": y} for x, y in g["coordinates"]]
                 if p.get("aerialway") in AERIAL:
-                    aerial.append({"id": oid, "g": enc(geom, 0.00002),
+                    aerial.append({"id": oid, "g": delta(enc(geom, 0.00002)),
                                    **{k: p[k] for k in ("aerialway", "name", "operator", "aerialway:occupancy",
                                                         "aerialway:capacity", "aerialway:duration", "ref") if k in p}})
                 else:
@@ -86,7 +108,7 @@ def main():
                         p.get("railway") if p.get("railway") in ("station", "halt") else None)
                 if kind:
                     lon, lat = g["coordinates"]
-                    stations.append([round(lon, 5), round(lat, 5), p.get("name", ""), kind,
+                    stations.append([round(lon * Q), round(lat * Q), p.get("name", ""), kind,
                                      p.get("railway:ref", "") or p.get("ref", ""), oid])
 
     widx, wlist, routes = {}, [], []
@@ -101,16 +123,16 @@ def main():
                     continue
                 if ref not in widx:
                     widx[ref] = len(wlist)
-                    wlist.append(enc(ways[ref]))
+                    wlist.append(delta(enc(ways[ref])))
                 idx.append(widx[ref])
             if idx:
-                routes.append({"id": rid, "w": sorted(set(idx)), **{k: t[k] for k in ROUTE_TAGS if k in t}})
+                routes.append({"id": rid, "w": delta_idx(sorted(set(idx))), **{k: t[k] for k in ROUTE_TAGS if k in t}})
 
     os.makedirs(os.path.join(HERE, "data"), exist_ok=True)
     out = os.path.join(HERE, "data", "static.js")
     with open(out, "w", encoding="utf-8") as f:
         f.write("window.STATIC_DATA=")
-        json.dump({"ways": wlist, "routes": routes, "aerial": aerial, "stations": stations},
+        json.dump({"v": 2, "q": Q, "ways": wlist, "routes": routes, "aerial": aerial, "stations": stations},
                   f, ensure_ascii=False, separators=(",", ":"))
         f.write(";")
     from collections import Counter
@@ -135,9 +157,8 @@ KEEP = {"railway", "usage", "service", "name", "ref", "operator", "owner", "owne
         "electrified", "voltage", "frequency", "maxspeed", "tracks", "railway:track_ref", "railway:etcs",
         "railway:atp", "bridge", "bridge:name", "bridge:structure", "tunnel", "tunnel:name", "embankment", "cutting", "description", "note", "disused",
         "railway:preserved", "industrial", "construction", "proposed", "disused:railway", "abandoned:railway",
-        "public_transport", "train", "tram", "subway", "light_rail", "funicular", "station", "aerialway",
-        "railway:platform:ref", "local_ref", "route_ref", "wheelchair", "shelter", "bench", "height",
-        "level", "layer", "start_date", "end_date"}
+        "public_transport", "tram", "subway", "funicular", "station", "aerialway",
+        "railway:platform:ref", "local_ref", "route_ref", "wheelchair", "shelter", "bench", "height", "layer"}
 MODES = ("train", "tram", "subway", "light_rail", "funicular")
 
 
@@ -195,7 +216,9 @@ def build_tiles():
             seen.add(key)
             pts = ([coords] if kind == "n" else coords if kind != "pa" else [q for r in coords for q in r])
             xs = [q[0] for q in pts]; ys = [q[1] for q in pts]
-            feat = {"i": oid, "o": typ[0], "k": kind, "t": tags, "g": coords}
+            g2 = ([round(coords[0] * Q), round(coords[1] * Q)] if kind == "n" else
+                  [delta(r) for r in coords] if kind == "pa" else delta(coords))
+            feat = {"i": oid, "o": typ[0], "k": kind, "t": tags, "g": g2}
             for tx in range(int(min(xs) // TILE), int(max(xs) // TILE) + 1):
                 for ty in range(int(min(ys) // TILE), int(max(ys) // TILE) + 1):
                     tiles.setdefault((tx, ty), []).append(feat)
@@ -214,7 +237,7 @@ def build_tiles():
         total += os.path.getsize(path)
     with open(os.path.join(HERE, "data", "tiles.js"), "w") as f:
         f.write("window.TILE_INDEX=")
-        json.dump({"size": TILE, "tiles": sorted(f"{a}_{b}" for a, b in tiles)}, f)
+        json.dump({"v": 2, "q": Q, "size": TILE, "tiles": sorted(f"{a}_{b}" for a, b in tiles)}, f)
         f.write(";")
     print(f"  koleje: {nt}, nástupiště/zastávky: {npf}, dlaždic: {len(tiles)}, celkem {total/1e6:.1f} MB")
 

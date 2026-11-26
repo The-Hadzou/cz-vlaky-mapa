@@ -1,1 +1,1 @@
-window.__tile("67_245",[{"i":2155636748,"o":"n","k":"n","t":{"aerialway":"station"},"g":[13.457251,49.166295]},{"i":2155650567,"o":"n","k":"n","t":{"aerialway":"station","name":"Ski areál Kašperky","public_transport":"station"},"g":[13.563791,49.14013]}]);
+window.__tile("67_245",[{"i":2155636748,"o":"n","k":"n","t":{"aerialway":"station"},"g":[1345725,4916630]},{"i":2155650567,"o":"n","k":"n","t":{"aerialway":"station","name":"Ski areál Kašperky","public_transport":"station"},"g":[1356379,4914013]}]);
