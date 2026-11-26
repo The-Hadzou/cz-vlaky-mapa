@@ -1,0 +1,5 @@
+# velký export OSM a mezivýsledky (stáhne ./update_data.sh)
+osm/
+.cache/
+__pycache__/
+index.before-optim.html
